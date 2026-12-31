@@ -1,0 +1,45 @@
+# Exp-07: Streaming O(1)-memory full-rank mid-layer comparison + L2 ch3189 causal swap
+experiment:
+  name: exp07_fullrank_3b
+  seed: 2026
+  # Nested calibration token milestones streamed in a single pass
+  token_budgets: [3000, 12000, 30000, 60000]
+  layer_groups:
+    - name: L06_transition
+      layers: [6]
+      reduction_pcts: [35]
+    - name: L21_plateau
+      layers: [21]
+      reduction_pcts: [20, 35]
+    - name: L22_plateau
+      layers: [22]
+      reduction_pcts: [20, 35]
+    - name: L21_22_joint
+      layers: [21, 22]
+      reduction_pcts: [20, 35]
+  ridge_lambda: 0.01
+  asvd_damp: 0.0001
+  lambda_grid: [0.0001, 0.001, 0.01, 0.1, 1.0]
+  damp_grid: [0.00001, 0.0001, 0.001, 0.01]
+
+ch3189_swap:
+  channel: 3189
+  anchor_pct: 72.17
+  ridge_lambda: 0.01
+  seeds: [2026, 2027, 2028, 2029, 2030]
+  calibration_path: data/probes
+  regression_path: data/probes_heldout
+
+model:
+  path: /opt/data/private/cortex_workspace/models/Qwen2.5-3B-Instruct
+  dtype: bfloat16
+
+data:
+  v2_splits_dir: /opt/data/private/cortex_workspace/data/v2_splits
+  val_prompt_limit: 48
+  use_chat_template: true
+  max_prompt_len: 384
+  reference_new_tokens: 32
+
+output:
+  root_dir: /opt/data/private/cortex_workspace/runs
