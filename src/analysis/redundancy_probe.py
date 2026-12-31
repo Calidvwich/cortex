@@ -52,7 +52,8 @@ def load_domain_probes(probes_path: Path) -> Dict[str, List[str]]:
                 data = json.load(f)
             if isinstance(data, dict):
                 for k, v in data.items():
-                    merged[str(k)] = [str(x) for x in v]
+                    key = str(k)
+                    merged.setdefault(key, []).extend(str(x) for x in v)
         if not merged:
             raise ValueError(f"No valid domain probe JSONs found in {probes_path}")
         return merged
@@ -177,6 +178,8 @@ def run_probe(config: Dict[str, Any], model_dir: str | None, run_name: str | Non
 
     # Scale-invariant output contribution stats: c_i(x) = |a_i(x)| * ||W_down[:, i]||_2
     neuron_contrib_sum = np.zeros((num_domains, num_layers, d_ff), dtype=np.float64)
+    neuron_contrib_sq_sum = np.zeros((num_domains, num_layers, d_ff), dtype=np.float64)
+    neuron_contrib_max = np.zeros((num_domains, num_layers, d_ff), dtype=np.float64)
     neuron_rel_contrib_sum = np.zeros((num_domains, num_layers, d_ff), dtype=np.float64)
     neuron_rel_contrib_hit = np.zeros((num_domains, num_layers, d_ff), dtype=np.int64)
     domain_token_count = np.zeros(num_domains, dtype=np.int64)
@@ -215,6 +218,11 @@ def run_probe(config: Dict[str, Any], model_dir: str | None, run_name: str | Non
             neuron_abs_sum[d_idx, layer_idx] += act.sum(dim=0).cpu().numpy()
             neuron_active_cnt[d_idx, layer_idx] += (act > act_threshold).sum(dim=0).cpu().numpy()
             neuron_contrib_sum[d_idx, layer_idx] += contrib.sum(dim=0).cpu().numpy()
+            neuron_contrib_sq_sum[d_idx, layer_idx] += (contrib * contrib).sum(dim=0).cpu().numpy()
+            neuron_contrib_max[d_idx, layer_idx] = np.maximum(
+                neuron_contrib_max[d_idx, layer_idx],
+                contrib.max(dim=0).values.cpu().numpy(),
+            )
             neuron_rel_contrib_sum[d_idx, layer_idx] += rel_contrib.sum(dim=0).cpu().numpy()
             neuron_rel_contrib_hit[d_idx, layer_idx] += (rel_contrib > contrib_rel_threshold).sum(dim=0).cpu().numpy()
             if layer_idx == 0:
@@ -251,6 +259,8 @@ def run_probe(config: Dict[str, Any], model_dir: str | None, run_name: str | Non
     mean_abs_act = (neuron_abs_sum / denom).astype(np.float32)
     active_rate = (neuron_active_cnt / denom).astype(np.float32)
     mean_contrib = (neuron_contrib_sum / denom).astype(np.float32)
+    rms_contrib = np.sqrt(neuron_contrib_sq_sum / denom).astype(np.float32)
+    max_contrib = neuron_contrib_max.astype(np.float32)
     mean_rel_contrib = (neuron_rel_contrib_sum / denom).astype(np.float32)
     rel_contrib_rate = (neuron_rel_contrib_hit / denom).astype(np.float32)
 
@@ -267,13 +277,15 @@ def run_probe(config: Dict[str, Any], model_dir: str | None, run_name: str | Non
     si_single_domain_ratio = float((si_hit_count == 1).mean())
     si_cond_shared = compute_conditional_sharing(si_dead_ratio, si_shared_all_ratio)
 
-    # Per-layer global contribution mean across domains for threshold-free k90/k95/k99
+    # Per-layer global L1 mean & RMS contribution across domains
     global_mean_contrib = mean_contrib.mean(axis=0)  # [L, d_ff]
+    global_rms_contrib = np.sqrt((rms_contrib.astype(np.float64) ** 2).mean(axis=0))  # [L, d_ff]
 
     layer_rows = []
     for idx in range(num_layers):
         toks = max(int(layer_token_count[idx]), 1)
-        k_counts = effective_energy_counts(global_mean_contrib[idx], svd_thresholds)
+        l1_counts = effective_energy_counts(global_mean_contrib[idx], svd_thresholds)
+        rms_counts = effective_energy_counts(global_rms_contrib[idx], svd_thresholds)
         row: Dict[str, Any] = {
             "layer": idx,
             "mean_io_cosine": round(float(layer_cos_sum[idx] / toks), 6),
@@ -283,10 +295,12 @@ def run_probe(config: Dict[str, Any], model_dir: str | None, run_name: str | Non
             "si_dead_ratio": round(float((si_hit_count[idx] == 0).mean()), 6),
             "si_shared_all_ratio": round(float((si_hit_count[idx] == num_domains).mean()), 6),
             "si_single_domain_ratio": round(float((si_hit_count[idx] == 1).mean()), 6),
-            "contrib_k90": k_counts["k90"],
-            "contrib_k95": k_counts["k95"],
-            "contrib_k99": k_counts["k99"],
-            "contrib_k90_ratio": round(k_counts["k90"] / d_ff, 4),
+            "contrib_l1_k90": l1_counts["k90"],
+            "contrib_l1_k95": l1_counts["k95"],
+            "contrib_l1_k99": l1_counts["k99"],
+            "contrib_l1_k90_ratio": round(l1_counts["k90"] / d_ff, 4),
+            "contrib_rms_k90": rms_counts["k90"],
+            "contrib_rms_k99": rms_counts["k99"],
         }
         if svd_stride > 0 and (idx % svd_stride == 0):
             down_ranks = _svd_energy_ranks(layers[idx].mlp.down_proj.weight, svd_thresholds)
@@ -309,6 +323,8 @@ def run_probe(config: Dict[str, Any], model_dir: str | None, run_name: str | Non
             mean_abs_act=mean_abs_act,
             active_rate=active_rate,
             mean_contrib=mean_contrib,
+            rms_contrib=rms_contrib,
+            max_contrib=max_contrib,
             mean_rel_contrib=mean_rel_contrib,
             rel_contrib_rate=rel_contrib_rate,
         )
@@ -333,7 +349,7 @@ def run_probe(config: Dict[str, Any], model_dir: str | None, run_name: str | Non
         "si_ffn_shared_all_ratio": round(si_shared_all_ratio, 6),
         "si_ffn_single_domain_ratio": round(si_single_domain_ratio, 6),
         "si_conditional_shared_ratio": round(si_cond_shared, 6),
-        "mean_contrib_k90_ratio": round(float(np.mean([r["contrib_k90_ratio"] for r in layer_rows])), 4),
+        "mean_contrib_l1_k90_ratio": round(float(np.mean([r["contrib_l1_k90_ratio"] for r in layer_rows])), 4),
         "top5_highest_cosine_layers": [
             r["layer"] for r in sorted(layer_rows, key=lambda x: x["mean_io_cosine"], reverse=True)[:5]
         ],

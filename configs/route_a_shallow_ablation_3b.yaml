@@ -1,0 +1,25 @@
+# Route A: Reversible functional ablation & closed-form ridge calibration on Qwen2.5-3B Layer 1-4
+experiment:
+  name: route_a_qwen25_3b_layer1_4_ablation
+  seed: 2026
+
+model:
+  path: /opt/data/private/models/Qwen2.5-3B-Instruct
+  dtype: bfloat16
+
+data:
+  # Calibration/val prompts used ONLY for channel ranking and ridge calibration
+  calibration_path: data/probes
+  # Strictly held-out unseen task domains (NEVER used for ranking or calibration)
+  heldout_path: data/probes_heldout
+
+ablation:
+  target_layers: [1, 2, 3, 4]
+  k_energy_fraction: 0.99
+  low_freq_max_protect_frac: 0.01
+  ridge_lambda: 0.01
+  max_prompt_len: 256
+  gen_new_tokens: 32
+
+output:
+  root_dir: /opt/data/private/runs

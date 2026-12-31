@@ -44,6 +44,35 @@ class TestPhase0Scaffold(unittest.TestCase):
         cond = compute_conditional_sharing(0.116622, 0.846248)
         self.assertAlmostEqual(cond, 0.957968, places=4)
 
+    def test_duplicate_domain_merge_and_heldout_disjoint(self) -> None:
+        # Ensure duplicate keys across JSON files merge instead of overwriting
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p = Path(tmpdir)
+            (p / "a.json").write_text('{"math": ["q1"]}', encoding="utf-8")
+            (p / "b.json").write_text('{"math": ["q2"], "logic": ["q3"]}', encoding="utf-8")
+            merged = load_domain_probes(p)
+            self.assertEqual(merged["math"], ["q1", "q2"])
+            self.assertEqual(merged["logic"], ["q3"])
+
+        cal = load_domain_probes(Path("data/probes"))
+        held = load_domain_probes(Path("data/probes_heldout"))
+        self.assertEqual(set(cal.keys()).intersection(set(held.keys())), set())
+        self.assertGreaterEqual(len(held), 4)
+
+    def test_swiglu_pair_scale_invariance(self) -> None:
+        # Verify c_i = |a_i| * ||W_d[:, i]||_2 is invariant under W_u' = c*W_u, W_d' = (1/c)*W_d
+        import math
+
+        a_orig = 0.20
+        w_col_orig = [0.6, 0.8]  # norm = 1.0
+        c_scale = 0.1
+        a_scaled = a_orig * c_scale
+        w_col_scaled = [v / c_scale for v in w_col_orig]
+
+        contrib_orig = abs(a_orig) * math.sqrt(sum(v * v for v in w_col_orig))
+        contrib_scaled = abs(a_scaled) * math.sqrt(sum(v * v for v in w_col_scaled))
+        self.assertAlmostEqual(contrib_orig, contrib_scaled, places=12)
+
     def test_blackboard_roundtrip(self) -> None:
         bb = TaskBlackboard(task_id="t001", raw_query="Solve x^2=9 in Python")
         bb.record_turn("intent", "route", {"next_agent": "math"})

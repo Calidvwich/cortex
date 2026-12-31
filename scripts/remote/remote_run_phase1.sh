@@ -4,7 +4,7 @@ set -euo pipefail
 REMOTE_ROOT="${REMOTE_ROOT:-/opt/data/private}"
 PROJECT_ROOT="${PROJECT_ROOT:-${REMOTE_ROOT}/project}"
 PYDEPS_DIR="${PYDEPS_DIR:-${REMOTE_ROOT}/pydeps}"
-MODEL_DIR="${MODEL_DIR:-${REMOTE_ROOT}/models/Qwen2.5-1.5B-Instruct}"
+MODEL_DIR="${MODEL_DIR:-${REMOTE_ROOT}/models/Qwen2.5-3B-Instruct}"
 CONFIG_PATH="${CONFIG_PATH:-${PROJECT_ROOT}/configs/phase1_redundancy_qwen25.yaml}"
 RUN_NAME="${RUN_NAME:-phase1_qwen25_probe_$(date +%Y%m%d_%H%M%S)}"
 

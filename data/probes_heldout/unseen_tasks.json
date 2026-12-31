@@ -1,0 +1,22 @@
+{
+  "physics_modeling": [
+    "一个质量为 2 kg 的物体从倾角 30 度的光滑斜面顶端由静止下滑，斜面长 10 m（g = 9.8 m/s^2）。求物体到达底端时的速度与下滑时间。",
+    "An ideal gas undergoes an isothermal expansion from volume V1 to 3*V1 at temperature T = 300 K with n = 2 moles. Derive the work done by the gas and the heat absorbed."
+  ],
+  "finance_accounting": [
+    "某项目初始投资 100 万元，未来 3 年每年年末现金流分别为 40 万、45 万、50 万元，折现率为 10%。请列出净现值（NPV）的计算公式并判断项目是否可行。",
+    "Explain the difference between FIFO and weighted-average inventory costing during a period of rising prices, specifically their impact on COGS, net income, and ending inventory."
+  ],
+  "legal_contract": [
+    "某软件外包合同约定：'若乙方逾期交付超过 15 日，甲方有权单方解除合同并要求退还已付全部款项，且乙方须支付合同总额 10% 的违约金；但因甲方未按期提供测试环境导致的延误除外。' 请拆解该条款的触发条件、法律后果与免责情形。",
+    "Identify two potential ambiguities in the clause: 'The Vendor shall use reasonable efforts to maintain 99.9% uptime and notify the Client promptly of any material outage.'"
+  ],
+  "biomedical_reasoning": [
+    "简述酶竞争性抑制剂与非竞争性抑制剂对米氏方程中 Km 和 Vmax 的不同影响及其分子机制。",
+    "A diagnostic test has sensitivity 95% and specificity 90% for a disease with prevalence 1%. Use Bayes' theorem to compute the positive predictive value (PPV) and explain why it is much lower than 95%."
+  ],
+  "translation_idiom": [
+    "请将以下句子准确翻译为自然地道的英文，保留技术严谨性：'在未经过功能消融验证前，不能把一阶绝对贡献累计占比等同于真实的功能保留率。'",
+    "Translate into concise, idiomatic Chinese: 'Premature optimization without ablation evidence often mistakes parameter scaling artifacts for genuine structural redundancy.'"
+  ]
+}
