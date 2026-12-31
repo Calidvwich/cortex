@@ -117,7 +117,7 @@ def build_v2_splits(
     seed: int = 2026,
 ) -> Path:
     verify_disjoint_subjects()
-    os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+    os.environ.setdefault("HF_ENDPOINT", "https://huggingface.co")
     os.environ["HF_DATASETS_CACHE"] = str(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
     out_dir.mkdir(parents=True, exist_ok=True)

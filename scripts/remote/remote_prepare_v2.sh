@@ -4,7 +4,9 @@ set -euo pipefail
 root="${REMOTE_ROOT:-/opt/data/private/cortex_workspace}"
 cd "${PROJECT_ROOT:-$(dirname "$0")/../..}"
 export PYTHONPATH="$PWD:${PYDEPS_DIR:-$root/pydeps}:${PYTHONPATH:-}"
-export HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}"
+# Default to direct huggingface.co to avoid hf-mirror.com shared-IP 429 rate limits.
+# Override with HF_ENDPOINT=https://hf-mirror.com if direct access is blocked.
+export HF_ENDPOINT="${HF_ENDPOINT:-https://huggingface.co}"
 py="${PYTHON_BIN:-$root/venv_cortex/bin/python}"
 if [[ ! -x "$py" && -z "${PYTHON_BIN:-}" ]]; then py=python3; fi
 
