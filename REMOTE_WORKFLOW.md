@@ -8,15 +8,15 @@
 
 ## 1. 远程持久化目录约定
 
-在 PlatforMax 私有数据中建立工作空间目录（例如 `cortex_remote/`），挂载到容器 `/opt/data/private` 后保持以下结构：
+为避免与 PlatforMax 私有数据中其他项目冲突，本项目统一隔离在 `/opt/data/private/cortex_workspace/`（通过 `export REMOTE_ROOT=/opt/data/private/cortex_workspace` 指定）：
 
 ```text
-/opt/data/private/
-├── project/                 # 代码与配置（由本地 bundle 解压或 git clone）
+/opt/data/private/cortex_workspace/
+├── project/                 # 代码与配置（git clone 或本地 bundle 解压）
+├── venv_cortex/             # 持久化虚拟环境（--system-site-packages 继承镜像 PyTorch+CUDA）
 ├── models/                  # 持久化缓存 Qwen2.5 基座权重（切勿放进代码 zip）
-│   └── Qwen2.5-1.5B-Instruct/   # 或 Qwen2.5-3B-Instruct
-├── data/                    # 较大规模校准/评测数据集（小探针已随代码在 data/probes）
-├── pydeps/                  # 可选：持久化附加 Python 依赖目录
+│   ├── Qwen2.5-1.5B-Instruct/
+│   └── Qwen2.5-3B-Instruct/
 └── runs/                    # 每次实验独立输出目录，禁止覆盖旧结果
     └── <run_name>/
         ├── summary.json
@@ -26,6 +26,10 @@
 ```
 
 > `/opt/data/private` 是持久化目录。**不要**把模型权重、实验日志或检查点只放在 `/root` 或 `/tmp`。
+>
+> **实测镜像踩坑备忘**（`pytorch: 2.3.0-conda-cuda12.1-cudnn8-ubuntu22.04` + RTX 4090）：
+> 1. 镜像默认无 `git` 且自带 `cv2` 缺少 `libGL.so.1`：`apt-get update && apt-get install -y git git-lfs libgl1 libglib2.0-0`；
+> 2. PyTorch 2.3.0 需锁定 `transformers<4.50.0`、`huggingface-hub<1.0.0`、`numpy<2.0.0`（已在 `requirements-remote.txt` 中锁定）。
 
 ---
 

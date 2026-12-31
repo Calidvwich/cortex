@@ -3,6 +3,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $OutDir = Join-Path $RepoRoot "outputs"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null

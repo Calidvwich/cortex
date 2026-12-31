@@ -1,3 +1,7 @@
+# Local experiment logs & results (not tracked in git)
+experiments.md
+results.md
+
 # Local agent skills / editor configs
 .agents/
 .vscode/
