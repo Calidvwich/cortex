@@ -1,0 +1,39 @@
+# Exp-06: Mid-to-deep dense FFN minimal functional representation comparison (Qwen2.5-3B-Instruct)
+experiment:
+  name: exp06_midlayer_3b
+  seed: 2026
+  # Part 1: Activation Gram spectrum, outlier audit, and pairwise cosine correlation
+  spectrum_layers: [2, 6, 11, 21, 22]
+  # Part 2: Equal-parameter head-to-head comparison (transition, low-cos control, high-cos plateau, joint pair)
+  layer_groups:
+    - name: L06_transition
+      layers: [6]
+    - name: L11_lowcos_ctrl
+      layers: [11]
+    - name: L21_plateau
+      layers: [21]
+    - name: L21_22_joint
+      layers: [21, 22]
+  reduction_pcts: [20, 35, 50]
+  methods:
+    - M0_static_svd
+    - M1_rms_ridge
+    - M2a_merge_only
+    - M2b_merge_ridge
+    - M3_asvd
+  ridge_lambda: 0.01
+  asvd_damp: 0.0001
+
+model:
+  path: /opt/data/private/cortex_workspace/models/Qwen2.5-3B-Instruct
+  dtype: bfloat16
+
+data:
+  calibration_path: data/probes
+  regression_path: data/probes_heldout
+  use_chat_template: true
+  max_prompt_len: 256
+  reference_new_tokens: 32
+
+output:
+  root_dir: /opt/data/private/cortex_workspace/runs
