@@ -1,8 +1,11 @@
-"""Phase 1: Qwen2.5 parameter redundancy & 4-domain SwiGLU neuron activation probe.
+"""Phase 1 / 1.5: Scale-invariant Qwen2.5 parameter redundancy & multi-domain SwiGLU probe.
 
-Designed to run on PlatforMax remote GPUs (e.g. >=16GB VRAM) and export compact
-diagnostic artifacts (summary.json, layer_redundancy.csv, neuron_domain_profile.npz)
-that can be inspected locally on Windows.
+Upgrades over v1:
+- Scale-invariant SwiGLU neuron output contribution: c_i(x) = |a_i(x)| * ||W_down[:, i]||_2
+  (invariant to W_up' = c * W_up, W_down' = (1/c) * W_down reparameterization).
+- Threshold-free effective neuron counts (k90 / k95 / k99) by cumulative contribution energy.
+- Conditional cross-domain sharing ratio R_shared = R_shared_all / (1 - R_dead).
+- Extensible multi-domain probe loader (single JSON or directory of domain JSON files).
 """
 
 from __future__ import annotations
@@ -13,10 +16,7 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Any, Dict, List
-
-import numpy as np
-import yaml
+from typing import Any, Dict, Iterable, List
 
 
 def _resolve_dtype(name: str):
@@ -36,6 +36,30 @@ def _resolve_dtype(name: str):
     return mapping[key]
 
 
+def load_domain_probes(probes_path: Path) -> Dict[str, List[str]]:
+    """Load domain prompts from a JSON file or a directory of per-domain JSON files."""
+    if probes_path.is_file():
+        with probes_path.open("r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            raise ValueError(f"Expected dict of domain->prompts in {probes_path}")
+        return {str(k): [str(x) for x in v] for k, v in data.items()}
+
+    if probes_path.is_dir():
+        merged: Dict[str, List[str]] = {}
+        for jf in sorted(probes_path.glob("*.json")):
+            with jf.open("r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                for k, v in data.items():
+                    merged[str(k)] = [str(x) for x in v]
+        if not merged:
+            raise ValueError(f"No valid domain probe JSONs found in {probes_path}")
+        return merged
+
+    raise FileNotFoundError(f"Probes path not found: {probes_path}")
+
+
 def _svd_energy_ranks(weight_2d, thresholds: List[float]) -> Dict[str, int]:
     import torch
 
@@ -51,9 +75,40 @@ def _svd_energy_ranks(weight_2d, thresholds: List[float]) -> Dict[str, int]:
     return ranks
 
 
+def effective_energy_counts(scores_1d: Iterable[float], thresholds: List[float]) -> Dict[str, int]:
+    """Number of top channels needed to cover given fractions of total contribution energy."""
+    vals = sorted((max(float(v), 0.0) for v in scores_1d), reverse=True)
+    total = sum(vals)
+    if total <= 1e-12:
+        return {f"k{int(round(th * 100))}": 0 for th in thresholds}
+    out: Dict[str, int] = {}
+    targets = sorted((th, f"k{int(round(th * 100))}") for th in thresholds)
+    running = 0.0
+    t_idx = 0
+    for i, v in enumerate(vals, start=1):
+        running += v
+        frac = running / total
+        while t_idx < len(targets) and frac >= targets[t_idx][0]:
+            out[targets[t_idx][1]] = i
+            t_idx += 1
+    while t_idx < len(targets):
+        out[targets[t_idx][1]] = len(vals)
+        t_idx += 1
+    return out
+
+
+def compute_conditional_sharing(dead_ratio: float, shared_all_ratio: float) -> float:
+    active_mass = 1.0 - dead_ratio
+    if active_mass <= 1e-12:
+        return 0.0
+    return float(shared_all_ratio / active_mass)
+
+
 def run_probe(config: Dict[str, Any], model_dir: str | None, run_name: str | None, force: bool = False) -> Path:
+    import numpy as np
     import torch
     import torch.nn.functional as F
+    import yaml
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     model_path = model_dir or os.environ.get("MODEL_DIR") or config["model"]["path"]
@@ -66,18 +121,21 @@ def run_probe(config: Dict[str, Any], model_dir: str | None, run_name: str | Non
     out_dir.mkdir(parents=True, exist_ok=True)
 
     probes_path = Path(config["probes"]["path"])
-    with probes_path.open("r", encoding="utf-8") as f:
-        domain_probes: Dict[str, List[str]] = json.load(f)
+    domain_probes = load_domain_probes(probes_path)
 
     dtype = _resolve_dtype(config["model"].get("dtype", "bfloat16"))
     max_length = int(config["probes"].get("max_length", 512))
     act_threshold = float(config["analysis"].get("activation_threshold", 0.05))
+    contrib_rel_threshold = float(config["analysis"].get("contrib_rel_threshold", 1e-3))
     svd_stride = int(config["analysis"].get("svd_layer_stride", 1))
     svd_thresholds = [float(x) for x in config["analysis"].get("svd_energy_thresholds", [0.90, 0.95, 0.99])]
 
     t0 = time.time()
     print(f"[phase1] Loading tokenizer & model from: {model_path}", flush=True)
-    tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=bool(config["model"].get("trust_remote_code", False)))
+    tokenizer = AutoTokenizer.from_pretrained(
+        model_path,
+        trust_remote_code=bool(config["model"].get("trust_remote_code", False)),
+    )
     model = AutoModelForCausalLM.from_pretrained(
         model_path,
         torch_dtype=dtype,
@@ -92,13 +150,35 @@ def run_probe(config: Dict[str, Any], model_dir: str | None, run_name: str | Non
     domains = list(domain_probes.keys())
     num_domains = len(domains)
 
+    # Precompute ||W_down[:, i]||_2 for each layer (on same device as weight)
+    down_col_norms = []
+    down_col_norm_stats = []
+    for idx, layer in enumerate(layers):
+        # down_proj.weight has shape [hidden_size, d_ff]
+        col_norm = layer.mlp.down_proj.weight.detach().float().norm(dim=0)  # [d_ff]
+        down_col_norms.append(col_norm)
+        cn_np = col_norm.cpu().numpy()
+        down_col_norm_stats.append(
+            {
+                "mean": float(cn_np.mean()),
+                "median": float(np.median(cn_np)),
+                "p95": float(np.percentile(cn_np, 95)),
+            }
+        )
+
     # Accumulators
     layer_cos_sum = np.zeros(num_layers, dtype=np.float64)
     layer_rel_delta_sum = np.zeros(num_layers, dtype=np.float64)
     layer_token_count = np.zeros(num_layers, dtype=np.int64)
 
+    # Raw activation stats (kept for backward comparison)
     neuron_abs_sum = np.zeros((num_domains, num_layers, d_ff), dtype=np.float64)
     neuron_active_cnt = np.zeros((num_domains, num_layers, d_ff), dtype=np.int64)
+
+    # Scale-invariant output contribution stats: c_i(x) = |a_i(x)| * ||W_down[:, i]||_2
+    neuron_contrib_sum = np.zeros((num_domains, num_layers, d_ff), dtype=np.float64)
+    neuron_rel_contrib_sum = np.zeros((num_domains, num_layers, d_ff), dtype=np.float64)
+    neuron_rel_contrib_hit = np.zeros((num_domains, num_layers, d_ff), dtype=np.int64)
     domain_token_count = np.zeros(num_domains, dtype=np.int64)
 
     current_domain_idx = [0]
@@ -118,13 +198,25 @@ def run_probe(config: Dict[str, Any], model_dir: str | None, run_name: str | Non
 
         return hook
 
-    def make_ffn_hook(layer_idx: int):
-        def hook(_module, inputs):
+    def make_ffn_down_hook(layer_idx: int):
+        col_norm = down_col_norms[layer_idx]
+
+        def hook(_module, inputs, output):
             # Input to down_proj is exact post-SwiGLU activation: silu(gate(x)) * up(x)
             act = inputs[0].detach().float().abs().reshape(-1, d_ff)
+            y_ffn = output.detach().float().reshape(-1, output.shape[-1])
+            y_norm = y_ffn.norm(dim=-1, keepdim=True) + 1e-8  # [T, 1]
+
+            cn = col_norm.to(act.device)
+            contrib = act * cn.unsqueeze(0)  # [T, d_ff], scale-invariant
+            rel_contrib = contrib / y_norm  # [T, d_ff], scale- & layer-norm-invariant
+
             d_idx = current_domain_idx[0]
             neuron_abs_sum[d_idx, layer_idx] += act.sum(dim=0).cpu().numpy()
             neuron_active_cnt[d_idx, layer_idx] += (act > act_threshold).sum(dim=0).cpu().numpy()
+            neuron_contrib_sum[d_idx, layer_idx] += contrib.sum(dim=0).cpu().numpy()
+            neuron_rel_contrib_sum[d_idx, layer_idx] += rel_contrib.sum(dim=0).cpu().numpy()
+            neuron_rel_contrib_hit[d_idx, layer_idx] += (rel_contrib > contrib_rel_threshold).sum(dim=0).cpu().numpy()
             if layer_idx == 0:
                 domain_token_count[d_idx] += int(act.shape[0])
 
@@ -132,7 +224,7 @@ def run_probe(config: Dict[str, Any], model_dir: str | None, run_name: str | Non
 
     for idx, layer in enumerate(layers):
         handles.append(layer.register_forward_hook(make_layer_hook(idx)))
-        handles.append(layer.mlp.down_proj.register_forward_pre_hook(make_ffn_hook(idx)))
+        handles.append(layer.mlp.down_proj.register_forward_hook(make_ffn_down_hook(idx)))
 
     try:
         device = next(model.parameters()).device
@@ -158,25 +250,43 @@ def run_probe(config: Dict[str, Any], model_dir: str | None, run_name: str | Non
     denom = np.maximum(domain_token_count[:, None, None], 1)
     mean_abs_act = (neuron_abs_sum / denom).astype(np.float32)
     active_rate = (neuron_active_cnt / denom).astype(np.float32)
+    mean_contrib = (neuron_contrib_sum / denom).astype(np.float32)
+    mean_rel_contrib = (neuron_rel_contrib_sum / denom).astype(np.float32)
+    rel_contrib_rate = (neuron_rel_contrib_hit / denom).astype(np.float32)
 
-    # Classify neurons across domains (threshold: active_rate >= 0.10 in a domain)
-    domain_hit = active_rate >= 0.10  # [D, L, d_ff]
-    hit_count = domain_hit.sum(axis=0)  # [L, d_ff]
-    dead_ratio = float((hit_count == 0).mean())
-    shared_all_ratio = float((hit_count == num_domains).mean())
-    specialist_single_ratio = float((hit_count == 1).mean())
+    # Raw activation hits (v1 definition)
+    raw_hit_count = (active_rate >= 0.10).sum(axis=0)  # [L, d_ff]
+    raw_dead_ratio = float((raw_hit_count == 0).mean())
+    raw_shared_all_ratio = float((raw_hit_count == num_domains).mean())
+    raw_cond_shared = compute_conditional_sharing(raw_dead_ratio, raw_shared_all_ratio)
 
-    # SVD spectral analysis on sampled layers
+    # Scale-invariant contribution hits (v1.5 definition)
+    si_hit_count = (rel_contrib_rate >= 0.10).sum(axis=0)  # [L, d_ff]
+    si_dead_ratio = float((si_hit_count == 0).mean())
+    si_shared_all_ratio = float((si_hit_count == num_domains).mean())
+    si_single_domain_ratio = float((si_hit_count == 1).mean())
+    si_cond_shared = compute_conditional_sharing(si_dead_ratio, si_shared_all_ratio)
+
+    # Per-layer global contribution mean across domains for threshold-free k90/k95/k99
+    global_mean_contrib = mean_contrib.mean(axis=0)  # [L, d_ff]
+
     layer_rows = []
     for idx in range(num_layers):
         toks = max(int(layer_token_count[idx]), 1)
+        k_counts = effective_energy_counts(global_mean_contrib[idx], svd_thresholds)
         row: Dict[str, Any] = {
             "layer": idx,
             "mean_io_cosine": round(float(layer_cos_sum[idx] / toks), 6),
             "mean_rel_residual_norm": round(float(layer_rel_delta_sum[idx] / toks), 6),
-            "ffn_dead_ratio": round(float((hit_count[idx] == 0).mean()), 6),
-            "ffn_shared_all_ratio": round(float((hit_count[idx] == num_domains).mean()), 6),
-            "ffn_single_domain_ratio": round(float((hit_count[idx] == 1).mean()), 6),
+            "down_col_norm_mean": round(down_col_norm_stats[idx]["mean"], 5),
+            "raw_dead_ratio": round(float((raw_hit_count[idx] == 0).mean()), 6),
+            "si_dead_ratio": round(float((si_hit_count[idx] == 0).mean()), 6),
+            "si_shared_all_ratio": round(float((si_hit_count[idx] == num_domains).mean()), 6),
+            "si_single_domain_ratio": round(float((si_hit_count[idx] == 1).mean()), 6),
+            "contrib_k90": k_counts["k90"],
+            "contrib_k95": k_counts["k95"],
+            "contrib_k99": k_counts["k99"],
+            "contrib_k90_ratio": round(k_counts["k90"] / d_ff, 4),
         }
         if svd_stride > 0 and (idx % svd_stride == 0):
             down_ranks = _svd_energy_ranks(layers[idx].mlp.down_proj.weight, svd_thresholds)
@@ -184,7 +294,6 @@ def run_probe(config: Dict[str, Any], model_dir: str | None, run_name: str | Non
                 row[f"down_proj_{k}"] = v
         layer_rows.append(row)
 
-    # Save CSV
     csv_path = out_dir / "layer_redundancy.csv"
     fieldnames = list(layer_rows[0].keys())
     with csv_path.open("w", newline="", encoding="utf-8") as f:
@@ -192,7 +301,6 @@ def run_probe(config: Dict[str, Any], model_dir: str | None, run_name: str | Non
         writer.writeheader()
         writer.writerows(layer_rows)
 
-    # Save NPZ for offline neuron clustering / carving
     if config["output"].get("save_neuron_profile_npz", True):
         np.savez_compressed(
             out_dir / "neuron_domain_profile.npz",
@@ -200,9 +308,11 @@ def run_probe(config: Dict[str, Any], model_dir: str | None, run_name: str | Non
             domain_token_count=domain_token_count,
             mean_abs_act=mean_abs_act,
             active_rate=active_rate,
+            mean_contrib=mean_contrib,
+            mean_rel_contrib=mean_rel_contrib,
+            rel_contrib_rate=rel_contrib_rate,
         )
 
-    # Save resolved config & summary
     resolved_cfg = dict(config)
     resolved_cfg["resolved_model_path"] = model_path
     resolved_cfg["resolved_run_name"] = exp_name
@@ -216,9 +326,14 @@ def run_probe(config: Dict[str, Any], model_dir: str | None, run_name: str | Non
         "ffn_intermediate_size": d_ff,
         "domains": domains,
         "domain_token_counts": {d: int(c) for d, c in zip(domains, domain_token_count)},
-        "global_ffn_dead_ratio": round(dead_ratio, 6),
-        "global_ffn_shared_all_ratio": round(shared_all_ratio, 6),
-        "global_ffn_single_domain_ratio": round(specialist_single_ratio, 6),
+        "raw_ffn_dead_ratio": round(raw_dead_ratio, 6),
+        "raw_ffn_shared_all_ratio": round(raw_shared_all_ratio, 6),
+        "raw_conditional_shared_ratio": round(raw_cond_shared, 6),
+        "si_ffn_dead_ratio": round(si_dead_ratio, 6),
+        "si_ffn_shared_all_ratio": round(si_shared_all_ratio, 6),
+        "si_ffn_single_domain_ratio": round(si_single_domain_ratio, 6),
+        "si_conditional_shared_ratio": round(si_cond_shared, 6),
+        "mean_contrib_k90_ratio": round(float(np.mean([r["contrib_k90_ratio"] for r in layer_rows])), 4),
         "top5_highest_cosine_layers": [
             r["layer"] for r in sorted(layer_rows, key=lambda x: x["mean_io_cosine"], reverse=True)[:5]
         ],
@@ -233,7 +348,9 @@ def run_probe(config: Dict[str, Any], model_dir: str | None, run_name: str | Non
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Phase 1 Qwen2.5 redundancy & domain neuron probe")
+    import yaml
+
+    parser = argparse.ArgumentParser(description="Phase 1/1.5 Qwen2.5 scale-invariant redundancy & domain neuron probe")
     parser.add_argument("--config", required=True, help="Path to YAML config file")
     parser.add_argument("--model-dir", default=None, help="Override model directory")
     parser.add_argument("--run-name", default=None, help="Override output run name")

@@ -1,0 +1,22 @@
+{
+  "reasoning_plan": [
+    "有三个人甲、乙、丙，其中一人总说真话，一人总说假话，一人随机。甲说：乙总说假话。乙说：丙总说真话。丙说：甲随机说话。请逐步推理并判断三人的身份。",
+    "A project has 5 tasks A, B, C, D, E with dependencies: B depends on A; C depends on A; D depends on B and C; E depends on D. Durations are A=2, B=4, C=3, D=5, E=1. Find the critical path and minimum total time.",
+    "请为一个 8GB 显存本地运行的模块化 AI 助手设计任务调度状态机，列举超时、工具失败与结果不通过三种异常恢复路径。"
+  ],
+  "search_qa": [
+    "请总结检索增强生成（RAG）中混合检索（BM25 + 稠密向量检索）与重排序（Reranker）各自的职责与常见召回瓶颈。",
+    "Given two conflicting retrieved snippets about a library API's default timeout (one from v1.2 docs saying 30s, one from v2.0 release notes saying 60s), explain how a search/verification module should resolve the conflict and cite provenance.",
+    "简述 Transformer 中 GQA（Grouped Query Attention）与 MHA、MQA 在 KV Cache 显存占用和表达能力上的核心权衡。"
+  ],
+  "writing_summarize": [
+    "请将以下技术要点改写为一段不超过 120 字的正式摘要：我们在 Qwen2.5-3B 上发现浅层存在明显低秩与稀疏冗余，中段存在连续 9 层高余弦平缓区，而第 30 层存在强残差突刺，因此采用分层异构压缩策略。",
+    "Summarize the trade-offs between training-free structured neuron merging with ridge calibration and post-compression LoRA knowledge distillation in three concise bullet points.",
+    "请把一段冗长的报错排查记录整理成结构化的排障文档，包含现象、根因、修复命令和预防措施四个部分。"
+  ],
+  "tool_use": [
+    "你需要查询本地文件夹中最大的 5 个模型权重文件并校验其 SHA256。请先规划只读工具调用顺序，并说明为什么不应直接修改原目录。",
+    "You have access to two lightweight tools: sympy_solve(expr) and python_exec(code). Given the task 'find all real roots of x^4 - 5x^2 + 4 = 0 and verify numerically', output a JSON tool-call plan specifying tool name, arguments, and expected assertion.",
+    "当外部搜索工具返回空结果或超时时，Super Agent 应该如何在 JSON 响应中标记降级状态并交回 Cortex 决策？"
+  ]
+}

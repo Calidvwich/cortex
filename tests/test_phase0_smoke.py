@@ -1,24 +1,48 @@
-"""Phase 0 CPU-only unit tests for Cortex blackboard, sandbox, probes, and regression helpers."""
+"""Phase 0 / 1.5 CPU-only unit tests for Cortex blackboard, sandbox, probes, and metrics."""
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 import tempfile
 import unittest
 
+from src.analysis.redundancy_probe import (
+    compute_conditional_sharing,
+    effective_energy_counts,
+    load_domain_probes,
+)
 from src.cortex.blackboard import TaskBlackboard, run_python_sandbox
 from src.eval.regression import extract_json_object, nll_to_ppl, validate_required_keys
 
 
 class TestPhase0Scaffold(unittest.TestCase):
-    def test_domain_probes_valid(self) -> None:
-        probes_path = Path("data/probes/domain_probes.json")
-        self.assertTrue(probes_path.exists())
-        data = json.loads(probes_path.read_text(encoding="utf-8"))
-        for key in ("intent_json", "math", "coding", "verify"):
-            self.assertIn(key, data)
-            self.assertGreaterEqual(len(data[key]), 2)
+    def test_extensible_domain_probes_load(self) -> None:
+        probes = load_domain_probes(Path("data/probes"))
+        expected = {
+            "intent_json",
+            "math",
+            "coding",
+            "verify",
+            "reasoning_plan",
+            "search_qa",
+            "writing_summarize",
+            "tool_use",
+        }
+        self.assertTrue(expected.issubset(set(probes.keys())))
+        for key in expected:
+            self.assertGreaterEqual(len(probes[key]), 2)
+
+    def test_scale_invariant_metric_helpers(self) -> None:
+        # 2 dominant channels + 8 tiny channels
+        scores = [50.0, 45.0] + [0.625] * 8
+        k = effective_energy_counts(scores, [0.90, 0.95, 0.99])
+        self.assertEqual(k["k90"], 2)
+        self.assertEqual(k["k95"], 2)
+        self.assertGreaterEqual(k["k99"], 8)
+
+        # Conditional sharing: 0.846248 / (1 - 0.116622) ~= 0.957968
+        cond = compute_conditional_sharing(0.116622, 0.846248)
+        self.assertAlmostEqual(cond, 0.957968, places=4)
 
     def test_blackboard_roundtrip(self) -> None:
         bb = TaskBlackboard(task_id="t001", raw_query="Solve x^2=9 in Python")

@@ -1,23 +1,26 @@
-# Phase 1: Qwen2.5 Parameter Redundancy & 4-Domain SwiGLU Neuron Profiling
+# Phase 1.5: Scale-Invariant Qwen2.5 Redundancy & Extensible Multi-Domain SwiGLU Probe
 experiment:
-  name: phase1_qwen25_redundancy_probe
+  name: phase1_5_qwen25_scale_invariant_probe
   seed: 2026
 
 model:
   # Override via CLI --model-dir or env MODEL_DIR on PlatforMax
-  path: /opt/data/private/models/Qwen2.5-1.5B-Instruct
+  path: /opt/data/private/models/Qwen2.5-3B-Instruct
   dtype: bfloat16          # bfloat16 | float16 | float32
   device_map: auto
   trust_remote_code: false
 
 probes:
-  path: data/probes/domain_probes.json
+  # Supports either a single JSON file or a directory of per-domain JSON files
+  path: data/probes
   max_length: 512
   batch_size: 1
 
 analysis:
-  # Threshold on |silu(gate(x)) * up(x)| to consider a SwiGLU neuron active
+  # Legacy raw activation threshold (kept for side-by-side comparison with v1)
   activation_threshold: 0.05
+  # Scale-invariant relative contribution threshold: (|a_i| * ||W_d[:,i]||_2) / ||y_ffn||_2
+  contrib_rel_threshold: 0.001
   # Compute SVD effective rank on sampled layers (all | stride)
   svd_layer_stride: 1
   svd_energy_thresholds: [0.90, 0.95, 0.99]
