@@ -1,0 +1,23 @@
+# Local RTX 4060 (8GB VRAM) Cortex + Super Agent configuration template
+cortex:
+  max_steps: 6
+  blackboard_dir: outputs/blackboard
+  enable_python_sandbox: true
+  python_timeout_sec: 5
+
+super_agents:
+  # Phase 3 will point each agent to either:
+  # - shared_backbone + specialist_slice_path (recommended), or
+  # - standalone quantized mini-model path
+  intent:
+    mode: mock
+    model_path: ""
+  math:
+    mode: mock
+    model_path: ""
+  coding:
+    mode: mock
+    model_path: ""
+  verify:
+    mode: mock
+    model_path: ""

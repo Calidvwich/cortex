@@ -1,4 +1,4 @@
-# Qwen 2.5 模块化拆分与最小功能表达探索
+# Qwen 2.5 模块化拆分与最小功能表达探索（Cortex）
 
 本项目基于 **Qwen 2.5** 探索如何将单体大型语言模型（LLM）拆分为多个协作模块：通过寻找神经网络的**最小功能表达形式（Minimal Functional Representation）**——而非简单的参数清零——将智能从单一大型网络中解耦，结合**专业小模型、动态调度、共享语义、外部记忆与分层计算**，在有限硬件资源（如 8GB 显存消费级 GPU）下实现尽可能强大的综合智能。
 
@@ -50,23 +50,49 @@
 
 ---
 
-## 三、阶段规划（Roadmap）
+## 三、开发与验证分工：远程重算 + 本地 8GB 实测
 
-- **Phase 0：实验床与回归基线**
-  - 确定基座模型（以 Qwen2.5-0.5B / 1.5B-Instruct 为主力实验床，3B 用于进阶验证）。
-  - 搭建自动化激活采集管线与多维度能力回归测试套件。
-- **Phase 1：全景冗余诊断与领域画像**
-  - 测绘层间冗余度，以及数学、代码、JSON 意图解析、核查 4 类任务下的 SwiGLU 神经元激活分布，区分“公共语义骨架”与“领域专有神经元”。
-- **Phase 2：最小功能表达实验**
-  - 对比传统剪枝、近似等价神经元合并 + 闭式校准、激活加权低秩重构在同等压缩率下的能力保持曲线。
-  - 验证“共享骨架 + 专属增量”与自适应混合精度量化方案。
-- **Phase 3：Cortex + Super Agent 最小闭环**
-  - 以“数学问题 → Python 解答”为首个端到端场景，接入雕刻后的 `Math`、`Coding`、`Verify` 等 Super Agent 与轻工具沙箱，对比单体原模型的显存占用、速度与解题准确率。
+- **远程 GPU 环境（PlatforMax，建议 ≥16GB VRAM）**：
+  - 持久化缓存 Qwen 2.5 基座模型；
+  - 执行全精度（BF16/FP16）前向激活采集、参数冗余诊断、神经元合并/低秩重构、轻量蒸馏与混合精度导出；
+  - 跑单模块能力回归，达标后打包轻量产物（含 `.sha256` 校验）回传本地。
+- **本地主机（RTX 4060 Laptop 8GB VRAM）**：
+  - 负责代码开发、轻量单元测试、远程代码包打包；
+  - 拉回远程导出的共享骨架与专业 Super Agent 切片，实测 **Cortex 多跳协作、Python 沙箱验证、真实显存峰值与切换延迟**。
+
+详细远程操作见 [REMOTE_WORKFLOW.md](REMOTE_WORKFLOW.md)，当前实验状态见 [ACTIVE_VERSION.md](ACTIVE_VERSION.md)。
 
 ---
 
-## 四、目标运行环境
+## 四、仓库结构
 
-- **基座模型**：Qwen2.5 系列（0.5B / 1.5B / 3B）
-- **参考硬件**：单卡 8GB VRAM 消费级 GPU（如 RTX 4060 Laptop）
-- **状态**：探索与初始化阶段（已关联 `cortex` 仓库，待初始化 Phase 0 实验环境）
+```text
+.
+├── configs/                 # 实验与模型配置（远程/本地分离）
+├── data/
+│   └── probes/              # 轻量多领域探针样本（intent_json / math / coding / verify）
+├── experiments/             # 各版本独立实验记录与专用脚本（禁止覆盖旧结果）
+├── scripts/
+│   ├── local/               # 本地打包远程 bundle、下载校验与本机验收脚本
+│   └── remote/              # PlatforMax 环境自检、smoke test 与正式分析/训练入口
+├── src/
+│   ├── analysis/            # 参数冗余分析、层间余弦/残差、SwiGLU 领域激活画像
+│   ├── compression/         # 等价合并、ASVD/低秩重构、FFN 压缩、共享骨架与量化（Phase 2）
+│   ├── cortex/              # 共享黑板（JSON 状态协议）与 Cortex 编排骨架（Phase 3）
+│   └── eval/                # 模型能力回归测试（PPL / KL / JSON 合规率 / 专项探针）
+├── tests/                   # 本机无 GPU 即可运行的轻量单元测试
+├── ACTIVE_VERSION.md        # 当前基线与在研版本状态
+├── REMOTE_WORKFLOW.md       # PlatforMax 远程环境配置与传输操作清单
+├── RESULTS_ARCHIVE.md       # 冻结测试结果与正/负结论归档
+├── requirements-local.txt   # 本地开发与 8GB 推理测试依赖
+└── requirements-remote.txt  # 远程分析、蒸馏与量化依赖
+```
+
+---
+
+## 五、阶段规划（Roadmap）
+
+- **Phase 0（当前）**：工程骨架、远程/本地协作流、Smoke Test 与回归基线。
+- **Phase 1**：全景冗余诊断与四领域（Intent / Math / Coding / Verify）SwiGLU 神经元激活测绘。
+- **Phase 2**：最小功能表达实验（剪枝 vs 合并校准 vs 激活加权低秩重构、共享骨架、自适应量化）。
+- **Phase 3**：Cortex + Super Agent 本地 8GB 端到端闭环（数学问题 → Python 解答与沙箱验算）。

@@ -1,0 +1,26 @@
+{
+  "intent_json": [
+    "你是任务解析模块。请将用户需求拆解为严格 JSON，包含 task_type, requires_math, requires_coding, constraints 四个字段。用户输入：求满足 x^2 + y^2 = 2025 且 x, y 为正整数的所有解，并用 Python 打印结果。",
+    "你是任务解析模块。请输出严格 JSON，字段为 next_agent, reason, payload。用户输入：帮我用牛顿迭代法求 f(x)=x^3-2x-5 的实根，精确到 1e-8，并给出可运行的 Python 脚本。",
+    "Convert the user request into strict JSON with keys: goal, domain, tools_needed, output_format. Request: Compute the first 20 Fibonacci numbers that are prime and verify them with Python.",
+    "请仅输出合法 JSON，不要附带任何额外解释。字段：intent, steps, needs_verification。用户问题：计算一个半径为 5、高为 12 的圆锥的表面积和体积，并写一段 Python 代码验证。"
+  ],
+  "math": [
+    "请对以下问题进行数学抽象并给出解析步骤：求方程 x^2 - 7x + 10 = 0 的所有实根，并验证韦达定理。",
+    "将以下问题转化为数学模型与递推公式：有 n 级台阶，每次可以跨 1 级、2 级或 3 级，求到达第 n 级台阶的不同走法总数 f(n) 以及边界条件。",
+    "Derive the closed-form sum of the series S(n) = sum_{k=1}^{n} k * 2^k using perturbation or generating functions, and check n=5.",
+    "已知矩阵 A = [[2, 1], [1, 2]]，求 A 的特征值、特征向量，并写出 A^k 的一般表达式。"
+  ],
+  "coding": [
+    "请编写一个简洁、无外部依赖的 Python 函数 solve_quadratic(a, b, c)，处理判别式大于、等于、小于 0 三种情况，并附带 assert 自测。",
+    "Write a Python function newton_sqrt(n: float, tol: float = 1e-10) -> float that computes the square root of a positive number using Newton-Raphson iteration, with input validation.",
+    "请用 Python 实现筛法（Sieve of Eratosthenes）求不超过 N 的所有素数，返回列表，并计算 N=10000 时素数的个数与总和。",
+    "Write a clean Python script to solve the 0-1 knapsack problem using 1D dynamic programming, and verify it on weights=[2,3,4,5], values=[3,4,5,6], capacity=5."
+  ],
+  "verify": [
+    "请核查以下数学推导与 Python 代码是否一致：问题求 1 到 100 的偶数和。推导结果 2550；代码 sum(range(2, 100, 2))。请指出是否存在边界错误并输出 JSON：{\"passed\": bool, \"issues\": [...]}。",
+    "Verify whether the Python implementation matches the mathematical recurrence f(n)=f(n-1)+f(n-2) with f(0)=0, f(1)=1. Code returns f(5)=8. Check for off-by-one errors and output JSON with keys passed and correction.",
+    "给定执行输出 stdout='[2, 3, 5, 7, 11]' 与需求'输出小于 10 的所有素数'，判断结果是否满足约束，并以 JSON 格式给出 passed 和 error_detail。",
+    "检查以下方程求解结果：方程 2x + 6 = 0，模型给出 x = 3。请代入原方程验算并输出 JSON：{\"passed\": bool, \"lhs\": number, \"expected\": number}。"
+  ]
+}
