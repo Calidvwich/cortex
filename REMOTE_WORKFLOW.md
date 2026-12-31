@@ -136,6 +136,42 @@ echo "PID=$!"
 
 ---
 
+<a id="exp05"></a>
+
+### Exp-05 配对校准对照与压缩临界点扫描
+
+在包含新版代码的远程项目根目录执行。默认使用 `/opt/data/private/cortex_workspace` 下的 `venv_cortex/bin/python`、`models/Qwen2.5-3B-Instruct` 和 `runs/`。按需设置 `REMOTE_ROOT`、`PYTHON_BIN`、`MODEL_DIR`、`RUNS_ROOT` 或 `CONFIG_PATH`。脚本只读取本地模型文件，不下载权重。
+
+```bash
+cd /opt/data/private/cortex_workspace/project
+bash scripts/remote/remote_run_exp05.sh --dry-run
+bash scripts/remote/remote_run_exp05.sh
+```
+
+预检只读配置和数据，应显示 28 条校准题、10 条回归题、127 条计划记录。正式运行默认按时间生成新目录，已有目录拒绝覆盖。也可以仅运行一个部分，每次使用不同运行名。
+
+```bash
+RUN_NAME=exp05_fixed_v1 bash scripts/remote/remote_run_exp05.sh --part fixed
+RUN_NAME=exp05_scan_v1 bash scripts/remote/remote_run_exp05.sh --part scan
+```
+
+**固定预算**使用 [Exp-05 配置](configs/exp05_3b.yaml) 中的 72.17% 屏蔽率。按校准集测得的每层一阶累计贡献 K99 比例分配四层保留总数，取整后合计保留 12,254 个通道。该锚点匹配 Exp-04 公布的百分比，精确逐层宽度以本次 JSON 为准。
+
+| 对照 | 固定条件 | 比较内容 |
+|---|---|---|
+| A1 / A9 | 每个种子共用相同随机索引 | 直接屏蔽 / 岭回归 |
+| A6 / A7 / A8 | 相同层宽与岭回归规则 | 尺度不变 RMS / 平均绝对激活 / 尺度不变均值 |
+| A6 / A10 | 相同 RMS 索引、A0 目标与原始权重参照 | A0 输入并行拟合 / 按 1→4 顺序重新采集前层更新后的输入，校准一轮 |
+
+**扫描**覆盖 60%、72.17%、78%、82%、86%、90%、93%、95%。每档以相同保留总数比较 K99 比例和四层等比例。每种分配运行 A4（RMS 直接屏蔽）、A6 和 5 个种子的 A9。各层使用同一随机排列的前缀，便于跨预算比较。扫描只计算回归集的固定轨迹指标。完整运行中相同方法、种子和层宽复用已算结果，标记为 `reused_from`。
+
+**读数与产物**均位于各自的运行目录中。
+
+- `exp05_summary.json` 记录 K99、各层 `kept_indices`、`eff_lambda`、逐层 `per_layer` 误差与余弦。`extra_max_channels` 按每层当前宽度统计峰值前 1% 中未入 RMS 前 k 的数量，供检查 A5 相对 A4 会额外保留多少通道，不改变实际预算。另存 `k99_extra_max_channels` 用于核对未经预算调整的原始 K99 宽度。
+- `calibration` 和 `regression` 指标在提示词与 A0 最多 32 Token 的续写上计算。固定预算的 A0 和各候选还会从相同原始提示词分别贪心生成最多 128 Token，输出保存在 `independent_outputs`。需另行按题评分。原 10 条留出题已用于选型，只作为回归集。
+- `exp05_comparison.csv` 列出逐次回归指标，`exp05_aggregate.csv` 给出均值、样本标准差和最差值。单次测量的标准差留空。`exp05_progress.jsonl` 按完成顺序追加明细，`resolved_config.json` 保存运行配置和依赖版本。
+- 本轮仅对 `down_proj` 可逆屏蔽与校准，不导出裁剪权重。每个候选结束后恢复 A0。实际运行时间取决于生成长度和硬件，预检不估计耗时。
+
 ## 4. 回传最小产物到本地测试
 
 远程完成后，只打包当前实验的诊断报告或压缩切片（不传庞大原始基座）：

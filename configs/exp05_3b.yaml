@@ -1,0 +1,19 @@
+model:
+  path: /opt/data/private/cortex_workspace/models/Qwen2.5-3B-Instruct
+  dtype: bfloat16
+data:
+  calibration_path: data/probes
+  regression_path: data/probes_heldout
+  max_prompt_len: 256
+  reference_new_tokens: 32
+  independent_new_tokens: 128
+  generation_batch_size: 10
+experiment:
+  layers: [1, 2, 3, 4]
+  seeds: [2026, 2027, 2028, 2029, 2030]
+  ridge_lambda: 0.01
+  max_protect_fraction: 0.01
+  anchor_pct: 72.17
+  scan_pct: [60, 72.17, 78, 82, 86, 90, 93, 95]
+output:
+  root_dir: /opt/data/private/cortex_workspace/runs

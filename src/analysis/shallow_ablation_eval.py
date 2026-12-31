@@ -27,7 +27,7 @@ import yaml
 from src.analysis.redundancy_probe import effective_energy_counts, load_domain_probes
 
 
-def solve_ridge_down_proj(H_sub, Y_target, W_sub_orig, ridge_lambda: float = 1e-2):
+def solve_ridge_down_proj(H_sub, Y_target, W_sub_orig, ridge_lambda: float = 1e-2, *, return_lambda=False):
     """Closed-form ridge-calibrated down_proj submatrix [hidden, k].
 
     Solves:
@@ -51,7 +51,8 @@ def solve_ridge_down_proj(H_sub, Y_target, W_sub_orig, ridge_lambda: float = 1e-
 
     rhs = H.T @ residual  # [k, hidden]
     dW_T = torch.linalg.solve(gram, rhs)  # [k, hidden]
-    return W0 + dW_T.T
+    calibrated = W0 + dW_T.T
+    return (calibrated, eff_lambda) if return_lambda else calibrated
 
 
 def _flatten_prompts(domain_dict: Dict[str, List[str]], max_per_domain: int | None = None) -> List[str]:

@@ -1,6 +1,7 @@
-# Local experiment logs & results (not tracked in git)
+# Local experiment logs, results and research notes
 experiments.md
 results.md
+/suggestions.md
 
 # Local agent skills / editor configs
 .agents/

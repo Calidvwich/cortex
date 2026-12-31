@@ -25,6 +25,7 @@ $Items = @(
     "src",
     "configs",
     "data\probes",
+    "data\probes_heldout",
     "scripts\remote",
     "requirements-remote.txt",
     "REMOTE_WORKFLOW.md"
