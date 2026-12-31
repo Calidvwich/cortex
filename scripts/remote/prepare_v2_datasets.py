@@ -1,12 +1,7 @@
-"""Download full open datasets and freeze deterministic V2 Calibration / Validation / Held-out splits.
+"""Download open datasets from ModelScope and freeze deterministic V2 splits.
 
-Datasets (all ungated, cached in full under --cache-dir):
-  1. openai/gsm8k (main)
-  2. google-research-datasets/mbpp (sanitized)
-  3. Salesforce/wikitext (wikitext-2-raw-v1)
-  4. cais/mmlu (all; strictly partitioned by disjoint subject families)
-  5. ceval/ceval-exam (selected Chinese subjects; disjoint subject families)
-  6. Local Cortex probes (data/probes/)
+Uses ModelScope MsDataset (fast and reliable in China / PlatforMax without HF 429
+or timeout issues) and caches downloaded datasets under --cache-dir.
 
 Outputs under --out-dir:
   - calibration.jsonl (shuffled deterministically so prefix slices form nested 3k/12k/30k/60k token budgets)
@@ -23,7 +18,7 @@ import json
 import os
 import random
 from pathlib import Path
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Sequence, Tuple
 
 from src.analysis.redundancy_probe import load_domain_probes
 
@@ -81,10 +76,17 @@ def verify_disjoint_subjects() -> None:
 
 
 def _format_mmlu_prompt(item: Dict[str, Any]) -> str:
-    choices = item.get("choices", [])
-    labels = ["A", "B", "C", "D"]
-    opts = "\n".join(f"{labels[i]}. {choices[i]}" for i in range(min(len(choices), 4)))
-    return f"Answer the following multiple-choice question with brief reasoning and the final option letter.\n\nQuestion: {item['question']}\n{opts}"
+    choices = item.get("choices")
+    if isinstance(choices, (list, tuple)) and len(choices) >= 4:
+        labels = ["A", "B", "C", "D"]
+        opts = "\n".join(f"{labels[i]}. {choices[i]}" for i in range(4))
+        q = item.get("question") or item.get("input") or ""
+    else:
+        q = item.get("question") or item.get("input") or ""
+        opts = "\n".join(
+            f"{k}. {item[k]}" for k in ("A", "B", "C", "D") if k in item
+        )
+    return f"Answer the following multiple-choice question with brief reasoning and the final option letter.\n\nQuestion: {q}\n{opts}"
 
 
 def _format_ceval_prompt(item: Dict[str, Any]) -> str:
@@ -109,6 +111,34 @@ def _write_jsonl(path: Path, records: Sequence[Dict[str, Any]]) -> None:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
+def _ms_load_first(candidates: Sequence[Tuple[str, str | None]], split: str | None, cache_dir: Path):
+    """Try loading a dataset from ModelScope across candidate (repo_id, subset_name) pairs."""
+    from modelscope.msdatasets import MsDataset
+
+    last_err: Exception | None = None
+    for repo_id, subset in candidates:
+        try:
+            kwargs: Dict[str, Any] = {"cache_dir": str(cache_dir)}
+            if subset is not None:
+                kwargs["subset_name"] = subset
+            if split is not None:
+                kwargs["split"] = split
+            ds = MsDataset.load(repo_id, **kwargs)
+            return ds, repo_id, subset
+        except Exception as exc:
+            last_err = exc
+    raise RuntimeError(f"All ModelScope candidates failed for split={split}: {candidates}; last error: {last_err}")
+
+
+def _to_rows(ds) -> List[Dict[str, Any]]:
+    if hasattr(ds, "to_hf_dataset"):
+        try:
+            return list(ds.to_hf_dataset())
+        except Exception:
+            pass
+    return [dict(x) for x in ds]
+
+
 def build_v2_splits(
     cache_dir: Path,
     out_dir: Path,
@@ -117,12 +147,9 @@ def build_v2_splits(
     seed: int = 2026,
 ) -> Path:
     verify_disjoint_subjects()
-    os.environ.setdefault("HF_ENDPOINT", "https://huggingface.co")
-    os.environ["HF_DATASETS_CACHE"] = str(cache_dir)
+    os.environ["MODELSCOPE_CACHE"] = str(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
     out_dir.mkdir(parents=True, exist_ok=True)
-
-    from datasets import load_dataset
 
     rng = random.Random(seed)
     cal_records: List[Dict[str, Any]] = []
@@ -145,111 +172,146 @@ def build_v2_splits(
             }
         )
 
-    # 1) GSM8K (full download)
-    print("[v2] Loading openai/gsm8k (main)...", flush=True)
-    gsm = load_dataset("openai/gsm8k", "main", cache_dir=str(cache_dir))
-    gsm_train = list(gsm["train"])
-    gsm_test = list(gsm["test"])
-    rng.shuffle(gsm_train)
-    for row in gsm_train[:180]:
-        add_rec(cal_records, "gsm8k", "math", "gsm8k", row["question"], row["answer"])
-    for row in gsm_train[180:210]:
-        add_rec(val_records, "gsm8k", "math", "gsm8k", row["question"], row["answer"])
-    for row in gsm_test[:50]:
-        add_rec(held_records, "gsm8k", "math", "gsm8k_test", row["question"], row["answer"])
-    source_status["gsm8k"] = {"train_total": len(gsm_train), "test_total": len(gsm_test)}
+    # 1) GSM8K
+    try:
+        print("[v2] Loading GSM8K from ModelScope...", flush=True)
+        gsm_cands = [("modelscope/gsm8k", "main"), ("AI-ModelScope/gsm8k", "main"), ("openai-mirror/gsm8k", "main")]
+        ds_tr, rid, _ = _ms_load_first(gsm_cands, "train", cache_dir)
+        ds_te, _, _ = _ms_load_first([(rid, "main")], "test", cache_dir)
+        gsm_train = _to_rows(ds_tr)
+        gsm_test = _to_rows(ds_te)
+        rng.shuffle(gsm_train)
+        for row in gsm_train[:220]:
+            add_rec(cal_records, "gsm8k", "math", "gsm8k", row["question"], row.get("answer", ""))
+        for row in gsm_train[220:250]:
+            add_rec(val_records, "gsm8k", "math", "gsm8k", row["question"], row.get("answer", ""))
+        for row in gsm_test[:50]:
+            add_rec(held_records, "gsm8k", "math", "gsm8k_test", row["question"], row.get("answer", ""))
+        source_status["gsm8k"] = {"repo": rid, "train_total": len(gsm_train), "test_total": len(gsm_test)}
+    except Exception as exc:
+        print(f"[v2] Warning: GSM8K failed: {exc}", flush=True)
+        source_status["gsm8k"] = {"error": str(exc)}
 
-    # 2) MBPP sanitized (full download)
-    print("[v2] Loading google-research-datasets/mbpp (sanitized)...", flush=True)
-    mbpp = load_dataset("google-research-datasets/mbpp", "sanitized", cache_dir=str(cache_dir))
-    mbpp_train = list(mbpp["train"])
-    mbpp_val = list(mbpp["validation"])
-    mbpp_test = list(mbpp["test"])
-    for row in mbpp_train:
-        add_rec(cal_records, "mbpp", "coding", "mbpp", f"Write a Python solution for the following task:\n{row['prompt']}", row.get("code", ""))
-    for row in mbpp_val[:30]:
-        add_rec(val_records, "mbpp", "coding", "mbpp", f"Write a Python solution for the following task:\n{row['prompt']}", row.get("code", ""))
-    for row in mbpp_test[:50]:
-        add_rec(held_records, "mbpp", "coding", "mbpp_test", f"Write a Python solution for the following task:\n{row['prompt']}", row.get("code", ""))
-    source_status["mbpp"] = {"train_total": len(mbpp_train), "val_total": len(mbpp_val), "test_total": len(mbpp_test)}
+    # 2) MBPP
+    try:
+        print("[v2] Loading MBPP from ModelScope...", flush=True)
+        mbpp_cands = [
+            ("modelscope/mbpp", "sanitized"),
+            ("modelscope/mbpp", "full"),
+            ("modelscope/mbpp", None),
+            ("opencompass/mbpp", None),
+            ("evalscope/mbpp", None),
+        ]
+        ds_tr, rid, sub = _ms_load_first(mbpp_cands, "train", cache_dir)
+        mbpp_train = _to_rows(ds_tr)
+        rng.shuffle(mbpp_train)
+        for row in mbpp_train[:160]:
+            q = row.get("prompt") or row.get("text") or ""
+            add_rec(cal_records, "mbpp", "coding", "mbpp", f"Write a Python solution for the following task:\n{q}", str(row.get("code", "")))
+        for row in mbpp_train[160:190]:
+            q = row.get("prompt") or row.get("text") or ""
+            add_rec(val_records, "mbpp", "coding", "mbpp", f"Write a Python solution for the following task:\n{q}", str(row.get("code", "")))
+        try:
+            ds_te, _, _ = _ms_load_first([(rid, sub)], "test", cache_dir)
+            for row in _to_rows(ds_te)[:50]:
+                q = row.get("prompt") or row.get("text") or ""
+                add_rec(held_records, "mbpp", "coding", "mbpp_test", f"Write a Python solution for the following task:\n{q}", str(row.get("code", "")))
+        except Exception:
+            pass
+        source_status["mbpp"] = {"repo": rid, "subset": sub, "train_total": len(mbpp_train)}
+    except Exception as exc:
+        print(f"[v2] Warning: MBPP failed: {exc}", flush=True)
+        source_status["mbpp"] = {"error": str(exc)}
 
-    # 3) WikiText-2 raw (full download)
-    print("[v2] Loading Salesforce/wikitext (wikitext-2-raw-v1)...", flush=True)
-    wiki = load_dataset("Salesforce/wikitext", "wikitext-2-raw-v1", cache_dir=str(cache_dir))
-    wiki_train_paras = [r["text"].strip() for r in wiki["train"] if len(r["text"].strip()) >= 240]
-    wiki_val_paras = [r["text"].strip() for r in wiki["validation"] if len(r["text"].strip()) >= 240]
-    wiki_test_paras = [r["text"].strip() for r in wiki["test"] if len(r["text"].strip()) >= 240]
-    rng.shuffle(wiki_train_paras)
-    for para in wiki_train_paras[:160]:
-        add_rec(cal_records, "wikitext2", "language_context", "wikitext2", f"Summarize the key facts from the following passage:\n\n{para[:1200]}")
-    for para in wiki_val_paras[:25]:
-        add_rec(val_records, "wikitext2", "language_context", "wikitext2", f"Summarize the key facts from the following passage:\n\n{para[:1200]}")
-    for para in wiki_test_paras[:30]:
-        add_rec(held_records, "wikitext2", "language_context", "wikitext2_test", f"Summarize the key facts from the following passage:\n\n{para[:1200]}")
-    source_status["wikitext2"] = {"train_paras": len(wiki_train_paras), "val_paras": len(wiki_val_paras), "test_paras": len(wiki_test_paras)}
+    # 3) WikiText-2
+    try:
+        print("[v2] Loading WikiText-2 from ModelScope...", flush=True)
+        wiki_cands = [
+            ("modelscope/wikitext", "wikitext-2-raw-v1"),
+            ("modelscope/wikitext", "wikitext-2-v1"),
+            ("wikitext", "wikitext-2-raw-v1"),
+            ("wikitext", "wikitext-2-v1"),
+        ]
+        ds_tr, rid, sub = _ms_load_first(wiki_cands, "train", cache_dir)
+        ds_va, _, _ = _ms_load_first([(rid, sub)], "validation", cache_dir)
+        ds_te, _, _ = _ms_load_first([(rid, sub)], "test", cache_dir)
+        wiki_tr = [r["text"].strip() for r in _to_rows(ds_tr) if len(r.get("text", "").strip()) >= 240]
+        wiki_va = [r["text"].strip() for r in _to_rows(ds_va) if len(r.get("text", "").strip()) >= 240]
+        wiki_te = [r["text"].strip() for r in _to_rows(ds_te) if len(r.get("text", "").strip()) >= 240]
+        rng.shuffle(wiki_tr)
+        for para in wiki_tr[:200]:
+            add_rec(cal_records, "wikitext2", "language_context", "wikitext2", f"Summarize the key facts from the following passage:\n\n{para[:1200]}")
+        for para in wiki_va[:25]:
+            add_rec(val_records, "wikitext2", "language_context", "wikitext2", f"Summarize the key facts from the following passage:\n\n{para[:1200]}")
+        for para in wiki_te[:30]:
+            add_rec(held_records, "wikitext2", "language_context", "wikitext2_test", f"Summarize the key facts from the following passage:\n\n{para[:1200]}")
+        source_status["wikitext2"] = {"repo": rid, "subset": sub, "train_paras": len(wiki_tr)}
+    except Exception as exc:
+        print(f"[v2] Warning: WikiText-2 failed: {exc}", flush=True)
+        source_status["wikitext2"] = {"error": str(exc)}
 
-    # 4) MMLU (full download via 'all', strictly split by subject)
-    print("[v2] Loading cais/mmlu (all)...", flush=True)
-    mmlu = load_dataset("cais/mmlu", "all", cache_dir=str(cache_dir))
-    mmlu_test = list(mmlu["test"])
-    mmlu_val = list(mmlu["validation"])
-    cal_subj_set = set(MMLU_CAL_VAL_SUBJECTS)
-    held_subj_set = set(MMLU_HELDOUT_SUBJECTS)
+    # 4) MMLU (per-subject loading from ModelScope, strictly disjoint cal/val vs heldout)
+    print("[v2] Loading MMLU subjects from ModelScope...", flush=True)
+    mmlu_loaded = []
+    for subj in MMLU_CAL_VAL_SUBJECTS + MMLU_HELDOUT_SUBJECTS:
+        try:
+            ds_te, rid, _ = _ms_load_first([("modelscope/mmlu", subj), ("cais/mmlu", subj)], "test", cache_dir)
+            rows_te = _to_rows(ds_te)
+            rng.shuffle(rows_te)
+            mmlu_loaded.append(subj)
+            if subj in MMLU_CAL_VAL_SUBJECTS:
+                for row in rows_te[:22]:
+                    add_rec(cal_records, "mmlu", "knowledge_logic", subj, _format_mmlu_prompt(row), str(row.get("answer", "")))
+                try:
+                    ds_va, _, _ = _ms_load_first([(rid, subj)], "validation", cache_dir)
+                    for row in _to_rows(ds_va)[:3]:
+                        add_rec(val_records, "mmlu", "knowledge_logic", subj, _format_mmlu_prompt(row), str(row.get("answer", "")))
+                except Exception:
+                    for row in rows_te[22:25]:
+                        add_rec(val_records, "mmlu", "knowledge_logic", subj, _format_mmlu_prompt(row), str(row.get("answer", "")))
+            else:
+                for row in rows_te[:15]:
+                    add_rec(held_records, "mmlu_heldout", "unseen_domain", subj, _format_mmlu_prompt(row), str(row.get("answer", "")))
+        except Exception as exc:
+            print(f"[v2] Warning: MMLU/{subj} failed: {exc}", flush=True)
+    source_status["mmlu"] = {"loaded_subjects": mmlu_loaded}
 
-    mmlu_by_subj: Dict[str, List[Dict[str, Any]]] = {}
-    for row in mmlu_test:
-        subj = row["subject"]
-        if subj in cal_subj_set or subj in held_subj_set:
-            mmlu_by_subj.setdefault(subj, []).append(row)
-
-    for subj in MMLU_CAL_VAL_SUBJECTS:
-        items = mmlu_by_subj.get(subj, [])
-        rng.shuffle(items)
-        for row in items[:20]:
-            add_rec(cal_records, "mmlu", "knowledge_logic", subj, _format_mmlu_prompt(row), str(row["answer"]))
-
-    mmlu_val_by_subj: Dict[str, List[Dict[str, Any]]] = {}
-    for row in mmlu_val:
-        if row["subject"] in cal_subj_set:
-            mmlu_val_by_subj.setdefault(row["subject"], []).append(row)
-    for subj in MMLU_CAL_VAL_SUBJECTS:
-        for row in mmlu_val_by_subj.get(subj, [])[:3]:
-            add_rec(val_records, "mmlu", "knowledge_logic", subj, _format_mmlu_prompt(row), str(row["answer"]))
-
-    for subj in MMLU_HELDOUT_SUBJECTS:
-        items = mmlu_by_subj.get(subj, [])
-        rng.shuffle(items)
-        for row in items[:15]:
-            add_rec(held_records, "mmlu_heldout", "unseen_domain", subj, _format_mmlu_prompt(row), str(row["answer"]))
-    source_status["mmlu"] = {"test_total": len(mmlu_test), "val_total": len(mmlu_val)}
-
-    # 5) C-Eval Chinese subjects (optional graceful fallback if mirror blocks a subset)
+    # 5) C-Eval Chinese subjects
+    print("[v2] Loading C-Eval subjects from ModelScope...", flush=True)
     ceval_loaded = []
     for subj in CEVAL_CAL_VAL_SUBJECTS + CEVAL_HELDOUT_SUBJECTS:
         try:
-            ds = load_dataset("ceval/ceval-exam", subj, cache_dir=str(cache_dir))
+            ds_va, rid, _ = _ms_load_first([("modelscope/ceval-exam", subj), ("ceval/ceval-exam", subj)], "val", cache_dir)
+            val_rows = _to_rows(ds_va)
             ceval_loaded.append(subj)
-            val_rows = list(ds["val"])
-            dev_rows = list(ds["dev"])
             if subj in CEVAL_CAL_VAL_SUBJECTS:
                 for row in val_rows[:18]:
                     add_rec(cal_records, "ceval", "zh_knowledge_reasoning", subj, _format_ceval_prompt(row), str(row.get("answer", "")))
-                for row in dev_rows[:3]:
-                    add_rec(val_records, "ceval", "zh_knowledge_reasoning", subj, _format_ceval_prompt(row), str(row.get("answer", "")))
+                try:
+                    ds_dv, _, _ = _ms_load_first([(rid, subj)], "dev", cache_dir)
+                    for row in _to_rows(ds_dv)[:3]:
+                        add_rec(val_records, "ceval", "zh_knowledge_reasoning", subj, _format_ceval_prompt(row), str(row.get("answer", "")))
+                except Exception:
+                    pass
             else:
                 for row in val_rows[:12]:
                     add_rec(held_records, "ceval_heldout", "zh_unseen_domain", subj, _format_ceval_prompt(row), str(row.get("answer", "")))
         except Exception as exc:
-            print(f"[v2] Warning: failed to load ceval/{subj}: {exc}", flush=True)
+            print(f"[v2] Warning: C-Eval/{subj} failed: {exc}", flush=True)
     source_status["ceval"] = {"loaded_subjects": ceval_loaded}
 
-    # 6) Built-in Cortex probes (structured output, tool use, verification, planning)
+    # 6) Built-in Cortex probes
     if local_probes_dir.exists():
         local_dict = load_domain_probes(local_probes_dir)
         for domain, prompts in local_dict.items():
             for p in prompts:
                 add_rec(cal_records, "cortex_probes", domain, domain, p)
         source_status["cortex_probes"] = {k: len(v) for k, v in local_dict.items()}
+
+    if len(cal_records) < 100 or len(val_records) < 20:
+        raise RuntimeError(
+            f"Too few records downloaded (cal={len(cal_records)}, val={len(val_records)}). Check source_status: {source_status}"
+        )
 
     # Deterministic shuffle so prefix slices of calibration.jsonl form balanced nested subsets!
     rng.shuffle(cal_records)
@@ -305,8 +367,8 @@ def build_v2_splits(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Download and freeze V2 multi-capability datasets")
-    parser.add_argument("--cache-dir", default="/opt/data/private/cortex_workspace/data/hf_cache")
+    parser = argparse.ArgumentParser(description="Download and freeze V2 multi-capability datasets from ModelScope")
+    parser.add_argument("--cache-dir", default="/opt/data/private/cortex_workspace/data/ms_cache")
     parser.add_argument("--out-dir", default="/opt/data/private/cortex_workspace/data/v2_splits")
     parser.add_argument("--local-probes-dir", default="data/probes")
     parser.add_argument("--model-dir", default="/opt/data/private/cortex_workspace/models/Qwen2.5-3B-Instruct")
