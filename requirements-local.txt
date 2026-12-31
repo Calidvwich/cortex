@@ -1,6 +1,7 @@
 # Local 8GB VRAM testing & Cortex orchestration dependencies
-transformers>=4.45.0
-accelerate>=0.34.0
+transformers>=4.45.0,<4.50.0
+huggingface-hub>=0.25.0,<1.0.0
+accelerate>=0.34.0,<1.5.0
 safetensors>=0.4.5
 numpy>=1.26.0
 pyyaml>=6.0.1
