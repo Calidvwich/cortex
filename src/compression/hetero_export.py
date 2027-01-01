@@ -231,6 +231,14 @@ def load_hetero_qwen2(
     if manifest.get("tied_lm_head", False):
         model.tie_weights()
 
+    # Re-materialize non-persistent RoPE buffers (e.g. inv_freq) created on meta device
+    if hasattr(model, "model") and hasattr(model.model, "rotary_emb"):
+        rotary_cls = type(model.model.rotary_emb)
+        try:
+            model.model.rotary_emb = rotary_cls(config=config)
+        except TypeError:
+            model.model.rotary_emb = rotary_cls(config)
+
     model.to(device=device)
     model.eval()
     return model
